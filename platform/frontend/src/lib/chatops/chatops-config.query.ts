@@ -3,6 +3,17 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { handleApiError } from "@/lib/utils";
 
+type ArchestraApiSdkWithWhatsApp = typeof archestraApiSdk & {
+  updateWhatsAppChatOpsConfig: (options: {
+    body: NonNullable<
+      archestraApiTypes.UpdateWhatsAppChatOpsConfigData["body"]
+    >;
+  }) => Promise<{
+    data?: archestraApiTypes.UpdateWhatsAppChatOpsConfigResponse;
+    error?: unknown;
+  }>;
+};
+
 export function useUpdateChatOpsConfigInQuickstart() {
   const queryClient = useQueryClient();
 
@@ -75,6 +86,41 @@ export function useUpdateSlackChatOpsConfig() {
     onError: (error) => {
       console.error("Slack config update error:", error);
       toast.error("Failed to update Slack configuration");
+    },
+  });
+}
+
+export function useUpdateWhatsAppChatOpsConfig() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: async (
+      body: NonNullable<
+        archestraApiTypes.UpdateWhatsAppChatOpsConfigData["body"]
+      >,
+    ) => {
+      const { data, error } = await (
+        archestraApiSdk as ArchestraApiSdkWithWhatsApp
+      ).updateWhatsAppChatOpsConfig({
+        body,
+      });
+      if (error) {
+        handleApiError(error);
+        return null;
+      }
+      return data ?? null;
+    },
+    onSuccess: (data) => {
+      if (!data?.success) {
+        return;
+      }
+      toast.success("WhatsApp configuration updated");
+      queryClient.invalidateQueries({ queryKey: ["chatops", "status"] });
+      queryClient.invalidateQueries({ queryKey: ["chatops", "bindings"] });
+    },
+    onError: (error) => {
+      console.error("WhatsApp config update error:", error);
+      toast.error("Failed to update WhatsApp configuration");
     },
   });
 }

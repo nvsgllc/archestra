@@ -4,7 +4,17 @@ import { renderHook } from "@testing-library/react";
 import type React from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { handleApiError } from "@/lib/utils";
-import { useUpdateChatOpsConfigInQuickstart } from "./chatops-config.query";
+import {
+  useUpdateChatOpsConfigInQuickstart,
+  useUpdateWhatsAppChatOpsConfig,
+} from "./chatops-config.query";
+
+type ArchestraApiSdkWithWhatsApp = typeof archestraApiSdk & {
+  updateWhatsAppChatOpsConfig: ReturnType<typeof vi.fn>;
+};
+
+const archestraApiSdkWithWhatsApp =
+  archestraApiSdk as ArchestraApiSdkWithWhatsApp;
 
 vi.mock("@shared", async () => {
   const actual = await vi.importActual("@shared");
@@ -12,6 +22,7 @@ vi.mock("@shared", async () => {
     ...actual,
     archestraApiSdk: {
       updateChatOpsConfigInQuickstart: vi.fn(),
+      updateWhatsAppChatOpsConfig: vi.fn(),
       refreshChatOpsChannelDiscovery: vi.fn().mockResolvedValue({}),
     },
   };
@@ -101,6 +112,75 @@ describe("useUpdateChatOpsConfigInQuickstart", () => {
       appSecret: "test-secret",
       tenantId: "test-tenant",
     });
+
+    expect(mutationResult).toBeNull();
+    expect(handleApiError).toHaveBeenCalledWith(apiError);
+  });
+});
+
+describe("useUpdateWhatsAppChatOpsConfig", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("updates WhatsApp config and returns data on success", async () => {
+    vi.mocked(
+      archestraApiSdkWithWhatsApp.updateWhatsAppChatOpsConfig,
+    ).mockResolvedValue({
+      data: { success: true },
+    });
+
+    const { result } = renderHook(() => useUpdateWhatsAppChatOpsConfig(), {
+      wrapper: createWrapper(),
+    });
+
+    const mutationResult = await result.current.mutateAsync({
+      enabled: true,
+      accessToken: "test-access-token",
+      phoneNumberId: "123456789",
+      verifyToken: "test-verify-token",
+      appSecret: "test-app-secret",
+      graphApiVersion: "v20.0",
+      displayPhoneNumber: "+15555550100",
+    });
+
+    expect(mutationResult).toEqual({ success: true });
+    expect(
+      archestraApiSdkWithWhatsApp.updateWhatsAppChatOpsConfig,
+    ).toHaveBeenCalledWith({
+      body: {
+        enabled: true,
+        accessToken: "test-access-token",
+        phoneNumberId: "123456789",
+        verifyToken: "test-verify-token",
+        appSecret: "test-app-secret",
+        graphApiVersion: "v20.0",
+        displayPhoneNumber: "+15555550100",
+      },
+    });
+    expect(handleApiError).not.toHaveBeenCalled();
+  });
+
+  it("returns null and handles WhatsApp API errors", async () => {
+    const apiError = {
+      error: {
+        message: "WhatsApp configuration requires credentials",
+        type: "api_validation_error" as const,
+      },
+    };
+
+    vi.mocked(
+      archestraApiSdkWithWhatsApp.updateWhatsAppChatOpsConfig,
+    ).mockResolvedValue({
+      data: undefined,
+      error: apiError,
+    });
+
+    const { result } = renderHook(() => useUpdateWhatsAppChatOpsConfig(), {
+      wrapper: createWrapper(),
+    });
+
+    const mutationResult = await result.current.mutateAsync({ enabled: true });
 
     expect(mutationResult).toBeNull();
     expect(handleApiError).toHaveBeenCalledWith(apiError);

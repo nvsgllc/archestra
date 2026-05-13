@@ -289,6 +289,13 @@ class ChatOpsChannelBindingModel {
       .update(schema.chatopsChannelBindingsTable)
       .set({
         ...(input.agentId !== undefined && { agentId: input.agentId }),
+        ...(input.channelId !== undefined && { channelId: input.channelId }),
+        ...(input.workspaceId !== undefined && {
+          workspaceId: input.workspaceId,
+        }),
+        ...(input.workspaceName !== undefined && {
+          workspaceName: input.workspaceName,
+        }),
       })
       .where(eq(schema.chatopsChannelBindingsTable.id, id))
       .returning();

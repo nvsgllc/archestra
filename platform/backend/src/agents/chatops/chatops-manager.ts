@@ -24,6 +24,7 @@ import type {
   IncomingChatMessage,
 } from "@/types";
 import type { InteractionSource } from "../../../../shared";
+import type { ChatOpsChannelBinding } from "../../types/chatops-channel-binding";
 import {
   buildApprovalDecisionSendMessageRequest,
   buildAttachmentsMessageParts,
@@ -49,6 +50,7 @@ import {
 import MSTeamsProvider from "./ms-teams-provider";
 import SlackProvider from "./slack-provider";
 import { errorMessage, isSlackDmChannel } from "./utils";
+import WhatsAppProvider from "./whatsapp-provider";
 
 /**
  * ChatOps Manager - handles chatops provider lifecycle and message processing
@@ -57,6 +59,7 @@ import { errorMessage, isSlackDmChannel } from "./utils";
 export class ChatOpsManager {
   private msTeamsProvider: MSTeamsProvider | null = null;
   private slackProvider: SlackProvider | null = null;
+  private whatsAppProvider: WhatsAppProvider | null = null;
   private cleanupInterval: ReturnType<typeof setInterval> | null = null;
   private readonly a2aManager: A2AManager;
 
@@ -74,6 +77,10 @@ export class ChatOpsManager {
     return this.slackProvider;
   }
 
+  getWhatsAppProvider(): WhatsAppProvider | null {
+    return this.whatsAppProvider;
+  }
+
   getChatOpsProvider(
     providerType: ChatOpsProviderType,
   ): ChatOpsProvider | null {
@@ -82,6 +89,8 @@ export class ChatOpsManager {
         return this.getMSTeamsProvider();
       case "slack":
         return this.getSlackProvider();
+      case "whatsapp":
+        return this.getWhatsAppProvider();
     }
   }
 
@@ -140,7 +149,8 @@ export class ChatOpsManager {
   isAnyProviderConfigured(): boolean {
     return (
       (this.msTeamsProvider?.isConfigured() ?? false) ||
-      (this.slackProvider?.isConfigured() ?? false)
+      (this.slackProvider?.isConfigured() ?? false) ||
+      (this.whatsAppProvider?.isConfigured() ?? false)
     );
   }
 
@@ -226,7 +236,7 @@ export class ChatOpsManager {
 
     // Load configs from DB (the single source of truth)
     // Errors are caught individually so a single broken config doesn't prevent other providers from initializing
-    const [msTeamsConfig, slackConfig] = await Promise.all([
+    const [msTeamsConfig, slackConfig, whatsAppConfig] = await Promise.all([
       ChatOpsConfigModel.getMsTeamsConfig().catch((error) => {
         logger.error(
           { error: error instanceof Error ? error.message : String(error) },
@@ -238,6 +248,13 @@ export class ChatOpsManager {
         logger.error(
           { error: error instanceof Error ? error.message : String(error) },
           "[ChatOps] Failed to load Slack config, skipping",
+        );
+        return null;
+      }),
+      ChatOpsConfigModel.getWhatsAppConfig().catch((error) => {
+        logger.error(
+          { error: error instanceof Error ? error.message : String(error) },
+          "[ChatOps] Failed to load WhatsApp config, skipping",
         );
         return null;
       }),
@@ -254,6 +271,9 @@ export class ChatOpsManager {
       // access manager capabilities (e.g., getAccessibleChatopsAgents for slash commands)
       this.slackProvider.setEventHandler(this);
     }
+    if (whatsAppConfig) {
+      this.whatsAppProvider = new WhatsAppProvider(whatsAppConfig);
+    }
 
     if (!this.isAnyProviderConfigured()) {
       return;
@@ -262,6 +282,7 @@ export class ChatOpsManager {
     const providers: { name: string; provider: ChatOpsProvider | null }[] = [
       { name: "MS Teams", provider: this.msTeamsProvider },
       { name: "Slack", provider: this.slackProvider },
+      { name: "WhatsApp", provider: this.whatsAppProvider },
     ];
 
     for (const { name, provider } of providers) {
@@ -314,6 +335,10 @@ export class ChatOpsManager {
       await this.slackProvider.cleanup();
       this.slackProvider = null;
     }
+    if (this.whatsAppProvider) {
+      await this.whatsAppProvider.cleanup();
+      this.whatsAppProvider = null;
+    }
     this.stopCleanupInterval();
   }
 
@@ -357,6 +382,23 @@ export class ChatOpsManager {
       message.senderEmail = senderEmail;
     }
 
+    const isDm = message.metadata?.channelType === "im";
+    let binding = await ChatOpsChannelBindingModel.findByChannel({
+      provider: provider.providerId,
+      channelId: message.channelId,
+      workspaceId: message.workspaceId,
+    });
+
+    if (!message.senderEmail && isDm) {
+      const dmBinding = this.resolveDmBindingByChannel({
+        binding,
+      });
+      binding = dmBinding.binding;
+      if (dmBinding.senderEmail) {
+        message.senderEmail = dmBinding.senderEmail;
+      }
+    }
+
     // Verify sender is a registered user
     if (!message.senderEmail) {
       logger.warn("[ChatOps] Could not resolve user email");
@@ -397,17 +439,17 @@ export class ChatOpsManager {
       }).catch(() => {});
     }
 
-    // Check for existing binding
-    let binding = await ChatOpsChannelBindingModel.findByChannel({
-      provider: provider.providerId,
-      channelId: message.channelId,
-      workspaceId: message.workspaceId,
-    });
-
-    // If no binding found and this is a DM, check for a pending DM binding
-    // (pre-assigned from the UI before the first real DM interaction)
-    const isDm = message.metadata?.channelType === "im";
-    if (!binding && isDm && message.senderEmail) {
+    // If no binding found and this is a DM for a provider with a verified email
+    // identity, check for a pending DM binding pre-assigned from the UI.
+    // WhatsApp intentionally skips this path: incoming phone numbers are already
+    // the channel ID and must be explicitly bound to avoid claiming another
+    // user's pending DM by arrival order.
+    if (
+      !binding &&
+      isDm &&
+      message.senderEmail &&
+      provider.providerId !== "whatsapp"
+    ) {
       const pending = await ChatOpsChannelBindingModel.findPendingDmBinding(
         provider.providerId,
         message.senderEmail,
@@ -428,7 +470,14 @@ export class ChatOpsManager {
     // Fallback: if the DM channel ID changed (e.g., after bot reinstallation),
     // the pending lookup above misses. Try to find an existing DM binding by
     // email and update its channelId to the new one, preserving the agentId.
-    if (!binding && isDm && message.senderEmail) {
+    // WhatsApp skips this too: no provider-verified email exists on inbound
+    // messages, so phone-number channelId is the only safe identity key.
+    if (
+      !binding &&
+      isDm &&
+      message.senderEmail &&
+      provider.providerId !== "whatsapp"
+    ) {
       const existingDm = await ChatOpsChannelBindingModel.findDmBindingByEmail(
         provider.providerId,
         message.senderEmail,
@@ -811,6 +860,20 @@ export class ChatOpsManager {
     }
   }
 
+  private resolveDmBindingByChannel(params: {
+    binding: ChatOpsChannelBinding | null;
+  }): {
+    binding: ChatOpsChannelBinding | null;
+    senderEmail: string | null;
+  } {
+    const { binding } = params;
+    if (binding?.isDm && binding.dmOwnerEmail) {
+      return { binding, senderEmail: binding.dmOwnerEmail };
+    }
+
+    return { binding, senderEmail: null };
+  }
+
   private async sendAgentSelectionCard({
     provider,
     message,
@@ -1189,6 +1252,7 @@ export class ChatOpsManager {
   private async seedConfigFromEnvVars(): Promise<void> {
     await this.seedMsTeamsConfigFromEnvVars();
     await this.seedSlackConfigFromEnvVars();
+    await this.seedWhatsAppConfigFromEnvVars();
   }
 
   private async seedMsTeamsConfigFromEnvVars(): Promise<void> {
@@ -1257,6 +1321,39 @@ export class ChatOpsManager {
       logger.error(
         { error: errorMessage(error) },
         "[ChatOps] Failed to seed Slack config from env vars",
+      );
+    }
+  }
+
+  private async seedWhatsAppConfigFromEnvVars(): Promise<void> {
+    try {
+      const existing = await ChatOpsConfigModel.getWhatsAppConfig();
+      if (existing) return;
+
+      const accessToken =
+        process.env.ARCHESTRA_CHATOPS_WHATSAPP_ACCESS_TOKEN || "";
+      const phoneNumberId =
+        process.env.ARCHESTRA_CHATOPS_WHATSAPP_PHONE_NUMBER_ID || "";
+      const verifyToken =
+        process.env.ARCHESTRA_CHATOPS_WHATSAPP_VERIFY_TOKEN || "";
+      if (!accessToken || !phoneNumberId || !verifyToken) return;
+
+      await ChatOpsConfigModel.saveWhatsAppConfig({
+        enabled: process.env.ARCHESTRA_CHATOPS_WHATSAPP_ENABLED === "true",
+        accessToken,
+        phoneNumberId,
+        verifyToken,
+        appSecret: process.env.ARCHESTRA_CHATOPS_WHATSAPP_APP_SECRET || "",
+        graphApiVersion:
+          process.env.ARCHESTRA_CHATOPS_WHATSAPP_GRAPH_API_VERSION || "v20.0",
+        displayPhoneNumber:
+          process.env.ARCHESTRA_CHATOPS_WHATSAPP_DISPLAY_PHONE_NUMBER || "",
+      });
+      logger.info("[ChatOps] Seeded WhatsApp config from env vars to DB");
+    } catch (error) {
+      logger.error(
+        { error: errorMessage(error) },
+        "[ChatOps] Failed to seed WhatsApp config from env vars",
       );
     }
   }

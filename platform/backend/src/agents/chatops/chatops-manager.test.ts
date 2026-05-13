@@ -891,6 +891,139 @@ describe("ChatOpsManager.handleIncomingMessage empty Slack mention", () => {
   });
 });
 
+describe("ChatOpsManager.handleIncomingMessage WhatsApp DM identity", () => {
+  function createWhatsAppMessage(
+    overrides: Partial<IncomingChatMessage> = {},
+  ): IncomingChatMessage {
+    return {
+      messageId: "wamid.test-whatsapp-message",
+      channelId: "15550001111",
+      workspaceId: "phone-number-id",
+      threadId: "15550001111",
+      senderId: "15550001111",
+      senderName: "WhatsApp User",
+      text: "hello from whatsapp",
+      rawText: "hello from whatsapp",
+      timestamp: new Date(),
+      isThreadReply: false,
+      metadata: { channelType: "im" },
+      ...overrides,
+    };
+  }
+
+  function createWhatsAppProvider(
+    overrides: Partial<ChatOpsProvider> = {},
+  ): ChatOpsProvider {
+    return {
+      providerId: "whatsapp",
+      displayName: "WhatsApp",
+      isConfigured: () => true,
+      initialize: async () => {},
+      cleanup: async () => {},
+      validateWebhookRequest: async () => true,
+      handleValidationChallenge: () => null,
+      parseWebhookNotification: async (payload) =>
+        payload as IncomingChatMessage,
+      sendReply: async () => "wamid.reply",
+      parseInteractivePayload: () => null,
+      sendAgentSelectionCard: async () => {},
+      getThreadHistory: async () => [],
+      getUserEmail: async () => null,
+      getChannelName: async (channelId) => channelId,
+      getWorkspaceId: () => "phone-number-id",
+      getWorkspaceName: () => "+15555550100",
+      hasMissingScopes: () => false,
+      notifyMissingScopes: async () => {},
+      downloadFiles: async () => [],
+      discoverChannels: async () => [],
+      addApprovalRequestForm: async () => {},
+      updateApprovalRequest: async () => {},
+      ...overrides,
+    };
+  }
+
+  test("processes WhatsApp DM through an explicit phone-number binding", async ({
+    makeUser,
+    makeOrganization,
+    makeInternalAgent,
+    makeMember,
+  }) => {
+    const executorSpy = vi
+      .spyOn(a2aExecutor, "executeA2AMessage")
+      .mockResolvedValue({
+        text: "WhatsApp response",
+        messageId: "whatsapp-response-id",
+        finishReason: "stop",
+        responseUiMessage: {
+          id: "whatsapp-response-id",
+          role: "assistant",
+          parts: [{ type: "text", text: "WhatsApp response" }],
+        },
+      });
+
+    const user = await makeUser({ email: "whatsapp@example.com" });
+    const org = await makeOrganization();
+    await makeMember(user.id, org.id, { role: "admin" });
+    const agent = await makeInternalAgent({
+      organizationId: org.id,
+      name: "WhatsApp Agent",
+      scope: "org",
+    });
+    await ChatOpsChannelBindingModel.create({
+      organizationId: org.id,
+      provider: "whatsapp",
+      channelId: "15550001111",
+      workspaceId: "phone-number-id",
+      isDm: true,
+      dmOwnerEmail: user.email,
+      channelName: `Direct Message - ${user.email}`,
+      agentId: agent.id,
+    });
+
+    const sendReplySpy = vi.fn().mockResolvedValue("wamid.reply");
+    const provider = createWhatsAppProvider({ sendReply: sendReplySpy });
+    const manager = new ChatOpsManager();
+    const processMessageSpy = vi.spyOn(manager, "processMessage");
+    const message = createWhatsAppMessage();
+
+    await manager.handleIncomingMessage(provider, message);
+
+    const fulfilled = await ChatOpsChannelBindingModel.findByChannel({
+      provider: "whatsapp",
+      channelId: "15550001111",
+      workspaceId: "phone-number-id",
+    });
+    expect(fulfilled).toMatchObject({
+      id: expect.any(String),
+      isDm: true,
+      dmOwnerEmail: user.email,
+      agentId: agent.id,
+    });
+    expect(message.senderEmail).toBe(user.email);
+    expect(processMessageSpy).toHaveReturnedTimes(1);
+    const processResult = await processMessageSpy.mock.results[0].value;
+    expect(processResult.success).toBe(true);
+    expect(executorSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: user.id,
+        sessionId: "chatops:whatsapp:15550001111",
+        messages: [
+          {
+            role: "user",
+            content: [{ type: "text", text: "hello from whatsapp" }],
+          },
+        ],
+      }),
+    );
+    expect(sendReplySpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: "WhatsApp response",
+        footer: "🤖 WhatsApp Agent",
+      }),
+    );
+  });
+});
+
 describe("ChatOpsManager.handleIncomingMessage missing scope notification", () => {
   function createScopeTestProvider(
     overrides: {

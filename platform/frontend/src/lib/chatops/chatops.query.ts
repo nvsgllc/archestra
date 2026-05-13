@@ -8,6 +8,10 @@ import {
 import { toast } from "sonner";
 import { handleApiError } from "@/lib/utils";
 
+type ChatOpsProviderType = NonNullable<
+  NonNullable<archestraApiTypes.ListChatOpsBindingsData["query"]>["provider"]
+>;
+
 export function useChatOpsStatus() {
   return useQuery({
     queryKey: ["chatops", "status"],
@@ -99,8 +103,10 @@ export function useCreateChatOpsDmBinding() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: async (params: {
-      provider: "ms-teams" | "slack";
+      provider: ChatOpsProviderType;
       agentId: string | null;
+      channelId?: string;
+      workspaceId?: string;
     }) => {
       const { data, error } = await archestraApiSdk.createChatOpsDmBinding({
         body: params,
@@ -145,7 +151,7 @@ export function useRefreshChatOpsChannelDiscovery() {
   return useMutation({
     mutationFn: async (provider: string) => {
       const { error } = await archestraApiSdk.refreshChatOpsChannelDiscovery({
-        body: { provider: provider as "ms-teams" | "slack" },
+        body: { provider: provider as ChatOpsProviderType },
       });
       if (error) {
         handleApiError(error);

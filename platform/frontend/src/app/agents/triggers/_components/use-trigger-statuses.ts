@@ -39,6 +39,11 @@ export function useTriggerStatuses() {
   const emailActive =
     !!configData?.features.incomingEmail?.enabled && !!emailStatus?.isActive;
 
+  const whatsapp = chatOpsProviders?.find((p) => p.id === "whatsapp");
+  const whatsappActive = isLocalDev
+    ? !!ngrokDomain && hasLlmKey && !!whatsapp?.configured
+    : hasLlmKey && !!whatsapp?.configured;
+
   // A2A surfaces existing agents over the A2A protocol — no provider config
   // step, so it's "active" whenever there's at least one agent to expose.
   const a2aActive = (internalAgents?.length ?? 0) > 0;
@@ -46,6 +51,7 @@ export function useTriggerStatuses() {
   const triggers = [
     { active: msTeamsActive, href: "/agents/triggers/ms-teams" },
     { active: slackActive, href: "/agents/triggers/slack" },
+    { active: whatsappActive, href: "/agents/triggers/whatsapp" },
     { active: emailActive, href: "/agents/triggers/email" },
     { active: a2aActive, href: "/agents/triggers/a2a" },
   ] as const;
@@ -55,6 +61,7 @@ export function useTriggerStatuses() {
   return {
     msTeams: msTeamsActive,
     slack: slackActive,
+    whatsapp: whatsappActive,
     email: emailActive,
     a2a: a2aActive,
     firstActiveHref,

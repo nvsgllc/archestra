@@ -29,6 +29,9 @@ export const UpdateChatOpsChannelBindingSchema = createUpdateSchema(
   schema.chatopsChannelBindingsTable,
 ).pick({
   agentId: true,
+  channelId: true,
+  workspaceId: true,
+  workspaceName: true,
 });
 
 /**

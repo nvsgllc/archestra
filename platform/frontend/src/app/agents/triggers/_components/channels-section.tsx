@@ -29,6 +29,16 @@ import {
   CommandList,
 } from "@/components/ui/command";
 import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
   Popover,
   PopoverContent,
   PopoverTrigger,
@@ -123,6 +133,10 @@ export function ChannelsSection({
   const refreshMutation = useRefreshChatOpsChannelDiscovery();
 
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [dmAgentIdToAssign, setDmAgentIdToAssign] = useState<string | null>(
+    null,
+  );
+  const [dmChannelIdInput, setDmChannelIdInput] = useState("");
   const clearSelection = useCallback(() => setSelectedIds(new Set()), []);
 
   const toggleSelected = useCallback((id: string) => {
@@ -275,7 +289,30 @@ export function ChannelsSection({
   };
 
   const handleDmAssignAgent = (agentId: string | null) => {
+    if (providerConfig.requiresExplicitDmChannelId) {
+      setDmAgentIdToAssign(agentId);
+      return;
+    }
     dmMutation.mutate({ provider: providerConfig.provider, agentId });
+  };
+
+  const handleConfirmDmChannelId = () => {
+    const channelId = dmChannelIdInput.trim();
+    if (!channelId) return;
+    dmMutation.mutate(
+      {
+        provider: providerConfig.provider,
+        agentId: dmAgentIdToAssign,
+        channelId,
+      },
+      {
+        onSuccess: (data) => {
+          if (!data) return;
+          setDmAgentIdToAssign(null);
+          setDmChannelIdInput("");
+        },
+      },
+    );
   };
 
   const handleBulkAssign = async (agentId: string | null) => {
@@ -289,7 +326,7 @@ export function ChannelsSection({
     if (realIds.length > 0) {
       promises.push(bulkMutation.mutateAsync({ ids: realIds, agentId }));
     }
-    if (hasVirtualDm) {
+    if (hasVirtualDm && !providerConfig.requiresExplicitDmChannelId) {
       promises.push(
         dmMutation.mutateAsync({ provider: providerConfig.provider, agentId }),
       );
@@ -562,6 +599,53 @@ export function ChannelsSection({
           provider={providerConfig.provider}
         />
       )}
+      <Dialog
+        open={dmAgentIdToAssign !== null}
+        onOpenChange={(open) => {
+          if (!open) setDmAgentIdToAssign(null);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Connect your WhatsApp number</DialogTitle>
+            <DialogDescription>
+              Enter the WhatsApp phone number that will message {appName}. This
+              explicitly binds that external phone number to your account.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2">
+            <Label htmlFor="chatops-dm-channel-id">
+              {providerConfig.dmChannelIdLabel ?? "Phone number"}
+            </Label>
+            <Input
+              id="chatops-dm-channel-id"
+              value={dmChannelIdInput}
+              onChange={(event) => setDmChannelIdInput(event.target.value)}
+              placeholder={
+                providerConfig.dmChannelIdPlaceholder ?? "+1 555 000 1111"
+              }
+            />
+            <p className="text-xs text-muted-foreground">
+              Include country code. Formatting is OK; it will be normalized.
+            </p>
+          </div>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => setDmAgentIdToAssign(null)}
+              disabled={dmMutation.isPending}
+            >
+              Cancel
+            </Button>
+            <Button
+              onClick={handleConfirmDmChannelId}
+              disabled={!dmChannelIdInput.trim() || dmMutation.isPending}
+            >
+              Connect
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </section>
   );
 }
